@@ -26,5 +26,10 @@ case "$role" in
   *) echo "unknown role $role" >&2; exit 2 ;;
 esac
 dnf5 -y -q --setopt=install_weak_deps=False install "${pkgs[@]}"
+if [ "$role" != build ] && [ -x /usr/bin/sway ]; then
+  # Fedora ships sway with file capabilities (cap_sys_nice); an unprivileged container cannot
+  # exec such a file. Drop them inside this throw-away test container only.
+  dnf5 -y -q install libcap >/dev/null && setcap -r /usr/bin/sway 2>/dev/null || true
+fi
 rpm -q --qf '%{NAME}-%{EVR}.%{ARCH}\n' "${pkgs[@]}" 2>/dev/null | sort -u > "/tmp/rpm2appimage-$role-packages.txt" || true
 echo "installed $(wc -l < "/tmp/rpm2appimage-$role-packages.txt") packages for role '$role'"

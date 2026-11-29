@@ -49,8 +49,10 @@ runtime:
 dependencies:
   policy: ../../policies/fedora-native.yaml
   bundle_extra: []
-  # Packages the Fedora host must provide, derived from the RPM's Requires and ELF NEEDED entries.
-  host_packages: [gtk3, cups-libs, libpsl, libglvnd-egl, libglvnd-opengl, libbsd, curl, lsof]
+  # Fedora packages the host must provide. The build DERIVES this list (ELF DT_NEEDED + RPM
+  # Requires, resolved against Fedora 44 repository metadata); this copy documents it and the
+  # test suite fails if the two drift apart. All are present on a default Fedora Workstation.
+  host_packages: [bash, cups-libs, curl, dbus-libs, fontconfig, freetype, gdk-pixbuf2, glib2, glibc, gtk3, libX11, libbrotli, libbsd, libgcc, libglvnd-egl, libglvnd-opengl, libpsl, libstdc++, libuuid, libwayland-client, libwayland-cursor, libwayland-egl, libxkbcommon, lsof, pango, xz-libs, zlib-ng-compat]
 
 payload:
   include: ["**"]
