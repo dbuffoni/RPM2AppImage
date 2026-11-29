@@ -473,7 +473,7 @@ cp -r squashfs-root/usr/share/icons/hicolor ~/.local/share/icons/ && update-desk
 ### What is tested and what is not
 
 Observed on the pull-request CI run
-[46276207303](https://github.com/dbuffoni/RPM2AppImage/actions/runs/46276207303) (Enpass
+[46276894967](https://github.com/dbuffoni/RPM2AppImage/actions/runs/46276894967) (Enpass
 `enpass-6.12.6.2258-1.x86_64`, Fedora 44 image
 `sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1`): **106 passed, 0
 failed, 0 skipped, 0 errors** (69 hermetic tests plus 37 tests against the real Enpass AppImage).
@@ -500,9 +500,11 @@ Tested automatically, on every build:
   SIGTERM.
 - Side effects in a temporary `HOME`. Enpass created `~/.config/sinew.in/Enpass.conf`,
   `~/.local/share/Enpass/` (configuration database, icons, a Sentry `Crashes/` directory) and
-  `~/.cache/Enpass/qmlcache`. It created no autostart entry. Any native-messaging manifest
-  Enpass registers is recorded in `functional-report.json` and must point to a path that
-  exists while it runs.
+  `~/.cache/Enpass/qmlcache`. It created no autostart entry, and in a fresh profile with no browser installed it
+  registered no native-messaging manifests. Any manifest it does register is recorded in
+  `functional-report.json` and must point to a path that exists while Enpass runs.
+- The AppImage's Qt reports only `wayland-egl` and `wayland` as available platform plugins:
+  the `xcb` plugin is excluded from the payload.
 
 Not tested automatically (manual checks are listed below):
 
