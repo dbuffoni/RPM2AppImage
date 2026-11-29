@@ -21,4 +21,9 @@ python3 tests/summarize_junit.py /out/test-results/junit-enpass.xml /out/test-re
   --environment "$(. /etc/os-release; echo "$PRETTY_NAME"), fresh container, headless sway+weston" \
   > /out/test-results/test-results.json
 python3 -c 'import json; r=json.load(open("/out/test-results/test-results.json")); print({k: r[k] for k in ("passed","failed","skipped","errors")}); [print(c["result"], c["suite"], c["name"], c["detail"] or "") for c in r["cases"] if c["result"] != "passed"]' 
+if [ -f /out/test-results/functional-report.json ]; then
+  echo "=== functional report (log tails omitted) ==="
+  python3 -c 'import json; r=json.load(open("/out/test-results/functional-report.json")); [r.pop(k, None) for k in list(r) if k.endswith("log_tail") or k == "enpass_log_tail"]; r.get("weston", {}).pop("log_tail", None); print(json.dumps(r, indent=1)[:12000])'
+  echo "=== enpass log head ==="; head -c 4000 /out/test-results/enpass-sway.log || true
+fi
 exit $(( rc != 0 || rc2 != 0 ))

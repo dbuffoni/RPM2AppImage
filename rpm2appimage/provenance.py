@@ -47,7 +47,10 @@ def builder_tree_hash(app_dir: Path) -> str:
 def git_commit() -> str | None:
     if os.environ.get("GITHUB_SHA"):
         return os.environ["GITHUB_SHA"]
-    cp = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=False)
+    try:
+        cp = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=False)
+    except FileNotFoundError:
+        return None
     return cp.stdout.strip() or None
 
 
