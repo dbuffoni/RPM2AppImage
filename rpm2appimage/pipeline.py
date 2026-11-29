@@ -16,6 +16,17 @@ from .util import log, read_json, write_json
 MANIFEST_SCHEMA = 1
 
 
+def rpm_requires(rpm_path: Path) -> list[str]:
+    from .util import run
+    out = run(["rpm", "-qp", "--nosignature", "--nodigest", "--requires", str(rpm_path)]).stdout
+    reqs = []
+    for line in out.splitlines():
+        r = line.split()[0] if line.strip() else ""
+        if r and not r.startswith("rpmlib(") and r not in reqs:
+            reqs.append(r)
+    return reqs
+
+
 def _rel(p: Path) -> str:
     try:
         return str(p.relative_to(provenance.ROOT))
@@ -75,7 +86,17 @@ def build(cfg: AppConfig, out: Path, *, previous_manifest: Path | None = None, a
     # 5. Dependencies
     policy = deps_mod.load_policy(cfg.policy)
     report = deps_mod.analyze(payload, policy, bundle_extra=cfg.bundle_extra)
-    write_json(reports / "dependencies.json", report.record())
+    # The RPM's own Requires are host requirements too (e.g. curl, lsof); map them to packages.
+    requires = rpm_requires(rpm_path)
+    req_pkgs = {}
+    for r in requires:
+        req_pkgs[r] = deps_mod.repo_provider(r)
+    unresolved = [r for r, p in req_pkgs.items() if p is None]
+    if unresolved and deps_mod.shutil.which("dnf5"):
+        raise PackagingError(f"RPM Requires not satisfiable from Fedora {cfg.target.release} repositories: {unresolved}")
+    host_packages = sorted(set(report.host_packages) | {p for p in req_pkgs.values() if p})
+    report.host_packages = host_packages
+    write_json(reports / "dependencies.json", {**report.record(), "rpm_requires": req_pkgs})
     if cfg.runtime.qt_platform == "wayland" and report.qt["linkage"] != "none" and not report.qt["wayland_plugin_present"]:
         raise PackagingError("Qt application without a Wayland platform plugin: refusing to build (no X11 fallback)")
 
@@ -112,7 +133,7 @@ def build(cfg: AppConfig, out: Path, *, previous_manifest: Path | None = None, a
         "verification": {"repomd_signature": res.repomd_signature,
                          "rpm_signatures": sig.signatures, "rpm_digests": sig.digests,
                          "payload_matches_header": True},
-        "dependencies": {"policy": report.policy, "summary": report.record()["summary"],
+        "dependencies": {"policy": report.policy, "summary": report.record()["summary"], "rpm_requires": req_pkgs,
                          "host_packages": report.host_packages, "bundled": ad["bundled_libraries"], "qt": report.qt},
         "appdir": {"excluded_payload": ad["excluded_payload"], "icon": ad["icon"],
                    "size_bytes": appdir_mod.appdir_size(adir)},

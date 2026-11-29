@@ -13,8 +13,12 @@ case "$role" in
   unit)  pkgs=("${common[@]}" python3-pytest squashfs-tools desktop-file-utils gcc zlib-ng-compat-devel rpm-build rpm-sign
                sway weston grim dbus-daemon dbus-tools) ;;
   test)
-    host=$(sed -n 's/^ *host_packages: *\[\(.*\)\].*/\1/p' "${APP_CONFIG_PATH:-$here/apps/enpass/app.yaml}" | tr -d ' ' | tr ',' ' ')
-    [ -n "$host" ] || { echo "cannot read host_packages" >&2; exit 1; }
+    # Host runtime = exactly the Fedora packages the build derived (ELF NEEDED + RPM Requires).
+    dnf5 -y -q --setopt=install_weak_deps=False install python3
+    host=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["dependencies"]["host_packages"]))' \
+           "${R2A_MANIFEST:-/out/dist/build-manifest.json}")
+    [ -n "$host" ] || { echo "cannot read host_packages from the build manifest" >&2; exit 1; }
+    echo "host runtime packages: $host"
     # shellcheck disable=SC2206
     pkgs=("${common[@]}" python3-pytest squashfs-tools desktop-file-utils dnf5 $host
           sway weston grim dbus-daemon dbus-tools mesa-dri-drivers mesa-libEGL

@@ -228,3 +228,8 @@ def test_desktop_entry(squashfs):
     if shutil.which("desktop-file-validate"):
         cp = subprocess.run(["desktop-file-validate", str(squashfs / "enpass.desktop")], capture_output=True, text=True)
         assert cp.returncode == 0, cp.stdout + cp.stderr
+
+
+def test_declared_host_packages_match_derived(m):
+    """apps/enpass/app.yaml documents the host runtime; it must match what the build derived."""
+    assert sorted(CFG.host_packages) == sorted(m["dependencies"]["host_packages"]), m["dependencies"]["host_packages"]

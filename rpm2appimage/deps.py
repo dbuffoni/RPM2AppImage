@@ -41,6 +41,9 @@ class Policy:
     never_bundle: tuple[str, ...]
     always_bundle: tuple[str, ...]
     exclude_payload: tuple[str, ...]
+    # where host-provided libraries are looked up: "filesystem" (the build container) and/or
+    # "repository" (Fedora repository metadata via dnf5 --whatprovides, nothing is installed)
+    host_resolution: tuple[str, ...] = ("filesystem", "repository")
 
     def is_never_bundle(self, soname: str) -> bool:
         return any(fnmatch.fnmatchcase(soname, pat) for pat in self.never_bundle)
@@ -54,7 +57,7 @@ def load_policy(path: Path) -> Policy:
     if not isinstance(raw, dict) or raw.get("schema_version") != 1:
         raise ConfigError(f"{path}: invalid policy (schema_version 1 required)")
     allowed = {"schema_version", "name", "host_search_paths", "default_action", "fail_on_missing",
-               "never_bundle", "always_bundle", "exclude_payload"}
+               "never_bundle", "always_bundle", "exclude_payload", "host_resolution"}
     if set(raw) - allowed:
         raise ConfigError(f"{path}: unknown policy keys {sorted(set(raw) - allowed)}")
     if raw.get("default_action", "host") not in ("host", "bundle"):
@@ -67,7 +70,10 @@ def load_policy(path: Path) -> Policy:
         never_bundle=tuple(raw.get("never_bundle", [])),
         always_bundle=tuple(raw.get("always_bundle", [])),
         exclude_payload=tuple(raw.get("exclude_payload", [])),
+        host_resolution=tuple(raw.get("host_resolution", ["filesystem", "repository"])),
     )
+    if set(pol.host_resolution) - {"filesystem", "repository"}:
+        raise ConfigError("policy.host_resolution entries must be 'filesystem' or 'repository'")
     clash = [s for s in pol.always_bundle if pol.is_never_bundle(s)]
     if clash:
         raise ConfigError(f"policy lists {clash} in both always_bundle and never_bundle")
@@ -82,6 +88,7 @@ class Dependency:
     resolved_path: str | None = None
     host_package: str | None = None
     reason: str = ""
+    resolved_via: str | None = None
 
 
 @dataclass
@@ -127,11 +134,35 @@ def _payload_elves(root: Path, policy: Policy) -> list[Path]:
 
 
 def _host_lookup(soname: str, policy: Policy, sysroot: Path) -> Path | None:
+    if "filesystem" not in policy.host_resolution:
+        return None
     for d in policy.host_search_paths:
         cand = sysroot / d.lstrip("/") / soname
         if cand.exists():
             return cand
     return None
+
+
+_provider_cache: dict[str, str | None] = {}
+
+
+def repo_provider(capability: str) -> str | None:
+    """Name of the Fedora package providing a capability (e.g. ``libgtk-3.so.0()(64bit)``),
+    from the enabled Fedora repositories' metadata. Nothing is installed."""
+    if capability in _provider_cache:
+        return _provider_cache[capability]
+    name = None
+    if shutil.which("dnf5"):
+        cp = run(["dnf5", "-q", "repoquery", "--whatprovides", capability, "--latest-limit=1",
+                  "--arch=x86_64,noarch", "--qf", "%{name}\n"], check=False, timeout=600)
+        names = sorted({l.strip() for l in cp.stdout.splitlines() if l.strip()})
+        name = names[0] if names else None
+    _provider_cache[capability] = name
+    return name
+
+
+def soname_capability(soname: str) -> str:
+    return f"{soname}()(64bit)"
 
 
 def _owning_package(path: Path) -> str | None:
@@ -141,6 +172,20 @@ def _owning_package(path: Path) -> str | None:
     if cp.returncode != 0:
         return None
     return cp.stdout.strip().splitlines()[0] if cp.stdout.strip() else None
+
+
+def _resolve_host(dep: "Dependency", so: str, policy: Policy, sysroot: Path) -> bool:
+    hp = _host_lookup(so, policy, sysroot)
+    if hp is not None:
+        dep.resolved_path, dep.host_package = str(hp), _owning_package(hp)
+        dep.resolved_via = "filesystem"
+        return True
+    if "repository" in policy.host_resolution:
+        pkg = repo_provider(soname_capability(so))
+        if pkg:
+            dep.host_package, dep.resolved_via = pkg, "repository"
+            return True
+    return False
 
 
 def detect_qt(root: Path, elves: list[Path]) -> dict:
@@ -211,12 +256,9 @@ def analyze(root: Path, policy: Policy, *, bundle_extra: tuple[str, ...] = (), s
         if hit is not None:
             dep.category, dep.resolved_path, dep.reason = "payload", str(Path(hit).relative_to(root)), "shipped in RPM"
         elif policy.is_never_bundle(so):
-            hp = _host_lookup(so, policy, sysroot)
             dep.category, dep.reason = "host", "policy never_bundle (fundamental Fedora component)"
-            if hp is not None:
-                dep.resolved_path, dep.host_package = str(hp), _owning_package(hp)
-            elif policy.fail_on_missing:
-                dep.category, dep.reason = "missing", "never_bundle library not present in the Fedora build environment"
+            if not _resolve_host(dep, so, policy, sysroot):
+                dep.category, dep.reason = "missing", "never_bundle library not provided by the Fedora build environment or repositories"
         elif so in bundle_set or policy.default_action == "bundle":
             hp = _host_lookup(so, policy, sysroot)
             if hp is None:
@@ -230,12 +272,11 @@ def analyze(root: Path, policy: Policy, *, bundle_extra: tuple[str, ...] = (), s
                     for sub in parse_elf(hp.resolve()).needed:
                         queue.append((sub, f"(bundled) {so}", None, []))
         else:
-            hp = _host_lookup(so, policy, sysroot)
-            if hp is not None:
-                dep.category, dep.resolved_path, dep.host_package = "host", str(hp), _owning_package(hp)
-                dep.reason = "available in Fedora; policy default_action=host"
+            if _resolve_host(dep, so, policy, sysroot):
+                dep.category = "host"
+                dep.reason = "provided by Fedora; policy default_action=host"
             else:
-                dep.reason = "not found in payload or Fedora host paths"
+                dep.reason = "not found in payload, Fedora host paths or Fedora repositories"
         deps[so] = dep
 
     missing = [d for d in deps.values() if d.category == "missing"]
