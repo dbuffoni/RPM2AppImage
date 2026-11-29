@@ -1,0 +1,71 @@
+# Fedora-native runtime policy for RPM2AppImage.
+#
+# The AppImages produced by this project target Fedora (see each app's target.release). The
+# host Fedora installation is the runtime for fundamental system components; only
+# application-specific libraries that a stock Fedora host does not provide are bundled.
+#
+# Resolution order for every DT_NEEDED entry of every ELF file in the payload:
+#   1. provided by the RPM payload itself (RPATH/RUNPATH, $ORIGIN, or payload library dirs)
+#   2. never_bundle          -> host-provided, MUST NOT be copied into the AppDir
+#   3. always_bundle / app dependencies.bundle_extra -> copied from the Fedora build container
+#   4. found in host_search_paths -> host-provided (default_action: host)
+#   5. otherwise              -> missing: the build fails (fail_on_missing)
+schema_version: 1
+name: fedora-native
+host_search_paths:
+  - /usr/lib64
+  - /lib64
+default_action: host
+fail_on_missing: true
+never_bundle:
+  # glibc and the dynamic loader
+  - ld-linux-x86-64.so.*
+  - libc.so.*
+  - libm.so.*
+  - libmvec.so.*
+  - libpthread.so.*
+  - libdl.so.*
+  - librt.so.*
+  - libresolv.so.*
+  - libutil.so.*
+  - libanl.so.*
+  - libnss_*.so.*
+  - libBrokenLocale.so.*
+  - libthread_db.so.*
+  - libgcc_s.so.*
+  - libstdc++.so.*
+  # GPU drivers, Mesa, GL/EGL/Vulkan dispatch (must match the host kernel/driver stack)
+  - libGL.so.*
+  - libGLX*.so.*
+  - libGLdispatch.so.*
+  - libOpenGL.so.*
+  - libEGL*.so.*
+  - libGLES*.so.*
+  - libgbm.so.*
+  - libdrm*.so.*
+  - libvulkan.so.*
+  - libva*.so.*
+  - libvdpau*.so.*
+  - libnvidia*.so.*
+  - libcuda.so.*
+  # Wayland client libraries and input stack (must match the host compositor environment)
+  - libwayland-*.so.*
+  - libxkbcommon*.so.*
+  - libinput.so.*
+  - libudev.so.*
+  # Fundamental desktop/system integration
+  - libdbus-1.so.*
+  - libsystemd.so.*
+  - libfontconfig.so.*
+  - libfreetype.so.*
+  - libX11*.so.*
+  - libxcb*.so.*
+always_bundle: []
+# Payload files that are never copied into the AppDir (X11 fallbacks, build artefacts).
+exclude_payload:
+  - usr/lib/.build-id
+  - usr/lib/.build-id/**
+  - "**/platforms/libqxcb.so"
+  - "**/xcbglintegrations"
+  - "**/xcbglintegrations/**"
+  - "**/libQt*XcbQpa.so*"

@@ -1,1 +1,8 @@
 __pycache__/
+*.pyc
+/build/
+/out/
+squashfs-root/
+*.AppImage
+*.rpm
+.pytest_cache/

@@ -1,0 +1,67 @@
+# RPM2AppImage application adapter: Enpass Password Manager.
+# Every value here was verified against the real repository and RPM payload (6.12.6.2258,
+# 2026-11-29); see README "Enpass adapter" for the evidence.
+schema_version: 1
+id: enpass
+name: Enpass
+
+source:
+  type: rpm-repo
+  # Official repository definition published by Enpass. Parsed in memory, never installed.
+  repo_file_url: https://yum.enpass.io/enpass-yum.repo
+  # [enpass] = standard (Wayland) channel. [enpass-x11] is the legacy X11 build and must never
+  # be used; [enpass-testing] is a pre-release channel.
+  repo_id: enpass
+  forbidden_repo_ids: [enpass-x11, enpass-testing]
+  package: enpass
+  arch: x86_64
+  # repomd.xml.asc is published and signed by the same key: require it.
+  require_repo_metadata_signature: true
+
+trust:
+  key_url: https://yum.enpass.io/RPM-GPG-KEY-enpass-signing-key
+  # Optional pin: set the GitHub repository variable ENPASS_SIGNING_KEY_FINGERPRINT to a full
+  # fingerprint to enforce it (it then takes precedence over fingerprint_check: disabled).
+  fingerprint_env: ENPASS_SIGNING_KEY_FINGERPRINT
+  # Enpass does not publish its RPM signing-key fingerprint through any channel independent of
+  # yum.enpass.io, so pinning is disabled (owner decision, 2026-11-29). RPM and repository
+  # metadata signatures are still REQUIRED, and a key change between releases fails the build.
+  fingerprint_check: disabled
+
+target:
+  distro: fedora
+  release: 44
+  arch: x86_64
+  display: wayland
+
+desktop:
+  desktop_file: usr/share/applications/enpass.desktop
+  icon_name: enpass
+  exec: opt/enpass/Enpass
+  exec_args: "%U"
+
+runtime:
+  # Enpass statically links Qt 6 including the Wayland platform plugin. Force it, no fallback.
+  qt_platform: wayland
+  env: {}
+  unset_env: []
+
+dependencies:
+  policy: ../../policies/fedora-native.yaml
+  bundle_extra: []
+  # Packages the Fedora host must provide, derived from the RPM's Requires and ELF NEEDED entries.
+  host_packages: [gtk3, cups-libs, libpsl, libglvnd-egl, libglvnd-opengl, libbsd, curl, lsof]
+
+payload:
+  include: ["**"]
+  exclude: []
+
+tests:
+  app_id_regex: "(?i)^enpass$"
+  title_regex: "(?i)enpass"
+  startup_timeout: 120
+  forbidden_log_patterns:
+    - "Could not load the Qt platform plugin"
+    - "qt.qpa.xcb"
+    - "This application failed to start because no Qt platform plugin could be initialized"
+    - "error while loading shared libraries"

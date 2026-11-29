@@ -1,0 +1,24 @@
+name: CI
+
+# Hermetic unit and fixture tests (signed test RPM, extraction, dependency policy, AppDir,
+# AppImage Type 2, AppRun Wayland-only behaviour) in a clean Fedora 44 container.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: ${{ vars.FEDORA_IMAGE || 'registry.fedoraproject.org/fedora:44' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash ci/setup-fedora.sh unit
+      - run: python3 -m pytest -p no:cacheprovider -v -rs -m "not enpass" tests
