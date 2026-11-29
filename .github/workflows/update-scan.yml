@@ -1,0 +1,58 @@
+name: Weekly Update Scanner
+
+# Workflow A: once a week (and on demand) compare the newest RPM in the official repository
+# with the last published release. Exits successfully without building when nothing changed.
+# Scheduled runs can start late or be skipped by GitHub under load; the comparison is
+# state-based (published manifest vs. repository), so a delayed run still does the right thing.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if the published release is up to date
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      build_needed: ${{ steps.check.outputs.build_needed }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch manifest of the last published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prev"
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+                --jq '[.[] | select(.isDraft|not) | select(.tagName|startswith("enpass-v"))][0].tagName // empty')
+          [ -n "$tag" ] && gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p build-manifest.json -D "$RUNNER_TEMP/prev" || true
+          echo "latest published release: ${tag:-none}"
+      - name: Compare with the official repository
+        id: check
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || pip3 install --user 'pyyaml==6.0.2'
+          force=()
+          [ "${{ inputs.force }}" = "true" ] && force=(--force)
+          python3 -m rpm2appimage check-update apps/enpass/app.yaml --published-manifest "$RUNNER_TEMP/prev/build-manifest.json" "${force[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: scan
+    if: needs.scan.outputs.build_needed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      publish: true
+      app: apps/enpass/app.yaml

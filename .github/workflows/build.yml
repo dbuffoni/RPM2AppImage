@@ -1,0 +1,189 @@
+name: Build and Release
+
+# Workflow B: download the official RPM, verify it, build the Wayland-only AppImage in a
+# pinned Fedora container, test it in a fresh Fedora container (headless Wayland), and publish
+# a GitHub Release only when every required test passed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub Release if all tests pass
+        type: boolean
+        default: true
+      app:
+        description: Application config
+        type: string
+        default: apps/enpass/app.yaml
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: true
+      app:
+        type: string
+        default: apps/enpass/app.yaml
+  pull_request:
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+env:
+  # Fedora 44 build/test image, pinned by digest (override with the FEDORA_IMAGE repository variable).
+  FEDORA_IMAGE: ${{ vars.FEDORA_IMAGE || 'registry.fedoraproject.org/fedora:44' }}
+  APP_CONFIG: ${{ inputs.app || 'apps/enpass/app.yaml' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch manifest of the last published release (key continuity)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prev"
+          app_id=$(sed -n 's/^id: *//p' "$APP_CONFIG")
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+                --jq "[.[] | select(.isDraft|not) | select(.tagName|startswith(\"${app_id}-v\"))][0].tagName // empty")
+          if [ -n "$tag" ]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p build-manifest.json -D "$RUNNER_TEMP/prev"
+            echo "previous release: $tag"
+          else
+            echo "no previous release"
+          fi
+
+      - name: Pull pinned Fedora image
+        id: image
+        run: |
+          docker pull "$FEDORA_IMAGE"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$FEDORA_IMAGE")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Fedora image: $FEDORA_IMAGE -> $digest"
+
+      - name: Build AppImage in isolated Fedora container
+        env:
+          ENPASS_SIGNING_KEY_FINGERPRINT: ${{ vars.ENPASS_SIGNING_KEY_FINGERPRINT }}
+          RPM2APPIMAGE_ACCEPT_KEY_CHANGE: ${{ vars.RPM2APPIMAGE_ACCEPT_KEY_CHANGE }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm \
+            -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e GITHUB_WORKFLOW -e GITHUB_REF \
+            -e ENPASS_SIGNING_KEY_FINGERPRINT -e RPM2APPIMAGE_ACCEPT_KEY_CHANGE -e APP_CONFIG \
+            -e R2A_CONTAINER_IMAGE="$FEDORA_IMAGE" -e R2A_CONTAINER_DIGEST="${{ steps.image.outputs.digest }}" \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" -v "$RUNNER_TEMP/prev:/prev:ro" \
+            "${{ steps.image.outputs.digest }}" bash /src/ci/build.sh
+
+      - name: Build summary
+        id: meta
+        run: |
+          m="$RUNNER_TEMP/out/dist/build-manifest.json"
+          echo "release_tag=$(jq -r .release_tag "$m")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .app.version "$m")" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Build"
+            jq -r '"- RPM: `\(.rpm.nevra)` sha256 `\(.rpm.sha256)`\n- Signing key: `\(.signing_key.primary_fingerprint)` (\(.signing_key.trust_basis))\n- AppImage: `\(.appimage.file)` \(.appimage.size) bytes, type \(.appimage.type), sha256 `\(.appimage.sha256)`\n- Image: `\(.build_environment.container_image_digest)`\n- Dependencies: \(.dependencies.summary)"' "$m"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package build output (tar keeps file modes)
+        run: |
+          sudo tar -C "$RUNNER_TEMP/out" --exclude=./work/AppDir --exclude=./tools-cache -cf "$RUNNER_TEMP/build-output.tar" .
+          ls -la "$RUNNER_TEMP/build-output.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/build-output.tar
+          retention-days: 7
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - name: Unpack build output
+        run: mkdir -p "$RUNNER_TEMP/out" && sudo tar -C "$RUNNER_TEMP/out" -xpf "$RUNNER_TEMP/build-output.tar"
+      - name: Run test suite in a fresh Fedora container (headless Wayland)
+        run: |
+          docker pull "$FEDORA_IMAGE"
+          docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" "$FEDORA_IMAGE" bash /src/ci/test.sh
+      - name: Test summary
+        if: always()
+        run: |
+          r="$RUNNER_TEMP/out/test-results/test-results.json"
+          [ -f "$r" ] && jq -r '"### Tests\n**\(.passed) passed, \(.failed) failed, \(.skipped) skipped, \(.errors) errors**\n" + ([.cases[] | select(.result != "passed") | "- \(.result): \(.suite)::\(.name) \(.detail // "")"] | join("\n"))' "$r" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results
+          path: ${{ runner.temp }}/out/test-results
+          retention-days: 14
+
+  release:
+    needs: [build, test]
+    if: ${{ inputs.publish && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.build.outputs.release_tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-results
+          path: ${{ runner.temp }}/test-results
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out" && tar -C "$RUNNER_TEMP/out" -xpf "$RUNNER_TEMP/build-output.tar" ./dist
+          d="$RUNNER_TEMP/out/dist"; t="$RUNNER_TEMP/test-results"
+          jq -e '.failed == 0 and .errors == 0 and .passed > 0' "$t/test-results.json" >/dev/null \
+            || { echo "tests did not all pass; refusing to publish"; exit 1; }
+          tag=$(jq -r .release_tag "$d/build-manifest.json")
+          inputs=$(jq -r .inputs_sha256 "$d/build-manifest.json")
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/existing"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p build-manifest.json -D "$RUNNER_TEMP/existing" || true
+            if [ "$(jq -r .inputs_sha256 "$RUNNER_TEMP/existing/build-manifest.json" 2>/dev/null)" = "$inputs" ]; then
+              echo "release $tag already exists with identical build inputs; nothing to publish"
+              exit 0
+            fi
+            tag="${tag}-r${GITHUB_RUN_NUMBER}"
+            echo "build inputs changed for an already-released RPM; publishing as $tag"
+          fi
+          python3 -c 'import yaml' 2>/dev/null || pip3 install --user 'pyyaml==6.0.2'
+          python3 -m rpm2appimage release-notes "$d/build-manifest.json" --tests "$t/test-results.json" --output "$RUNNER_TEMP/notes.md"
+          assets=("$d/Enpass-x86_64.AppImage" "$d/Enpass-x86_64.AppImage.sha256" "$d/build-manifest.json" "$t/test-results.json")
+          [ -f "$t/enpass-main-window.png" ] && assets+=("$t/enpass-main-window.png")
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Enpass $(jq -r .app.version "$d/build-manifest.json") - Fedora 44 - Wayland - x86_64" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+          echo "### Released [$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag)" >> "$GITHUB_STEP_SUMMARY"
