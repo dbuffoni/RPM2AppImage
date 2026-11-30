@@ -22,7 +22,9 @@ def appdir(tmp_path):
     exe = ad / cfg.desktop.exec_relpath
     exe.parent.mkdir(parents=True)
     # stand-in executable that reports the environment it was started with
-    exe.write_text('#!/bin/sh\necho "QPA=${QT_QPA_PLATFORM:-} GDK=${GDK_BACKEND:-} ARGS=$*"\n')
+    exe.write_text('#!/bin/sh\necho "QPA=${QT_QPA_PLATFORM:-} GDK=${GDK_BACKEND:-} ARGS=$*"\n'
+                   'for v in HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR '
+                   'DBUS_SESSION_BUS_ADDRESS; do eval "echo ENV_$v=\\${$v-UNSET}"; done\n')
     exe.chmod(0o755)
     (ad / "usr/share/rpm2appimage").mkdir(parents=True)
     (ad / "usr/share/rpm2appimage/build-info.json").write_text('{"app": "enpass"}')
@@ -72,3 +74,30 @@ def test_apprun_has_no_x11_fallback_text(appdir):
     text = "\n".join(code) + "\n"
     assert "xcb" not in text and "x11" not in text.lower().replace("x11 is not supported", "")
     assert "export QT_QPA_PLATFORM=wayland\n" in text
+
+
+def test_profile_and_session_environment_preserved(appdir, tmp_path):
+    """Enpass keeps its settings, vault and cloud-sync tokens under HOME/XDG and talks to the
+    keyring over the session bus. AppRun must hand all of these through unchanged, so that every
+    launch (each with a different /tmp/.mount_* path) sees the same profile."""
+    rt = tmp_path / "rt"; rt.mkdir(mode=0o700)
+    s = socket.socket(socket.AF_UNIX); s.bind(str(rt / "wayland-0"))
+    env = {"WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": str(rt), "HOME": str(tmp_path / "home"),
+           "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "XDG_DATA_HOME": str(tmp_path / "data"),
+           "XDG_CACHE_HOME": str(tmp_path / "cache"), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={rt}/bus"}
+    try:
+        runs = [_run(appdir, env) for _ in range(2)]
+    finally:
+        s.close()
+    for cp in runs:
+        assert cp.returncode == 0, cp.stderr
+        for k, v in env.items():
+            if k != "WAYLAND_DISPLAY":
+                assert f"ENV_{k}={v}\n" in cp.stdout, cp.stdout
+    assert runs[0].stdout == runs[1].stdout
+
+
+def test_apprun_does_not_redirect_profile(appdir):
+    code = "\n".join(l for l in (appdir / "AppRun").read_text().splitlines() if not l.lstrip().startswith("#"))
+    for var in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS"):
+        assert f"export {var}=" not in code and f"unset {var}" not in code and f"{var}=" not in code.replace(f"${{{var}", "")
