@@ -194,6 +194,7 @@ desktop:
   exec_args: "%U"
 runtime:
   qt_platform: wayland
+  stable_path: true          # run from ~/.cache/rpm2appimage/<id>/<build> (single-instance apps)
   env: {}
   unset_env: []
 dependencies:
@@ -537,19 +538,19 @@ this needs the AppIndicator extension).
 - **Host libraries are not bundled.** The AppImage depends on the Fedora packages listed in the
   release notes. `--rpm2appimage-check` reports any that are missing and exits with code 79.
 - **Browser integration paths.** Enpass writes native-messaging manifests for browsers while it
-  runs. When it runs from an AppImage, those manifests can point to the temporary mount
-  (`/tmp/.mount_*`), which disappears when Enpass exits. The browser extension then only works
-  while Enpass is running, and Enpass rewrites the manifest on each start. If this causes
-  trouble, extract the AppImage to a fixed directory (`--appimage-extract`) and run it from
-  there.
+  runs, pointing to its own executable. Because Enpass runs from the stable copy in `~/.cache`,
+  those paths stay valid between runs of the same build; after an update Enpass rewrites them on
+  its next start.
 - **Tray and closing.** Closing the window keeps Enpass running in the background. The tray
   icon needs a StatusNotifier host: KDE Plasma has one, GNOME needs the AppIndicator extension.
-- **No GNOME Shell extension or autostart is installed.** The AppImage never writes outside
-  what Enpass itself writes at runtime. Enable autostart from Enpass settings or add a
+- **No GNOME Shell extension or autostart is installed.** Apart from the stable copy in
+  `~/.cache/rpm2appimage`, the AppImage never writes outside what Enpass itself writes at runtime. Enable autostart
+  from Enpass settings or add a
   `.desktop` file yourself.
 - **Keyring and Secret Service** behavior is not covered by CI.
-- **iCloud sync sessions** can expire and ask to reauthenticate. This also happens with the
-  native Enpass; see [iCloud sign-in keeps expiring](#icloud-sign-in-keeps-expiring).
+- **Stable copy in `~/.cache`.** To keep Enpass single-instance, each build runs from a copy in
+  `~/.cache/rpm2appimage/enpass/` (about 140 MB). See
+  [iCloud sign-in and duplicate instances](#icloud-sign-in-and-duplicate-instances).
 - **Crash reporting.** Enpass ships a Sentry/Crashpad reporter and creates
   `~/.local/share/Enpass/Crashes`. It is left unchanged, because Enpass's logic is not modified.
 - **Key trust is trust on first use.** Enpass publishes no signing-key fingerprint, so the key
@@ -594,43 +595,38 @@ this needs the AppIndicator extension).
 | Build: `unresolved ELF dependencies` | A new Enpass version needs a library Fedora does not provide. Add it to `bundle_extra` or the policy, then rebuild. |
 | Test job: `Operation not permitted: 'sway'` | sway's file capabilities cannot be used in an unprivileged container; `ci/setup-fedora.sh` drops them inside the test container. |
 | Scanner keeps rebuilding | The latest release lacks `build-manifest.json`, or its tag does not start with `enpass-v`. |
-| Enpass: **"iCloud Session Expired, Reauthenticate"** after a restart or after a day or two | Not caused by the AppImage, see [iCloud sign-in keeps expiring](#icloud-sign-in-keeps-expiring) below. In short: when Apple's sign-in page opens, tick **"Keep me signed in"**, and make sure the desktop entry from section 20 is installed so the sign-in can return to Enpass. |
+| Enpass: **"iCloud Session Expired"**, or the iCloud sign-in succeeds in the browser but Enpass never syncs | Fixed in builds with `runtime.stable_path` (see below). On an older build, quit Enpass, extract the AppImage to a fixed folder and run its `AppRun`. |
+| A new Enpass tray icon appears on every start | Same cause: each launch started another Enpass instance. Fixed by `runtime.stable_path`; quit the extra copies with `pkill -f opt/enpass/Enpass`. |
 
-### iCloud sign-in keeps expiring
+### iCloud sign-in and duplicate instances
 
-Enpass stores the iCloud (CloudKit) session token **inside the vault database**, and saves a
-refreshed token there after each sync. It does not use the keyring for it. The AppImage passes
-`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `DBUS_SESSION_BUS_ADDRESS`
-through unchanged, so every launch uses the same profile and vault as the RPM-installed Enpass,
-even though the mount path (`/tmp/.mount_*`) changes each time. The test suite checks this
-(`tests/test_apprun.py`).
+**Cause.** The AppImage runtime mounts the image at a new random path (`/tmp/.mount_XXXXXX`) on
+every launch. Enpass is a Qt single-instance application, and its instance lock and socket
+(`qtsingleapp-*`) are derived from its own executable path. Every launch therefore looked like a
+different program: instead of handing over to the running Enpass, it started another one, adding
+a tray icon each time. The iCloud sign-in returns from the browser through the
+`cloudkit-7adb8cc6tf.in.sinew.walletx://` URL scheme, which runs the AppImage again. That second
+Enpass received the token, and the Enpass that was waiting for it never did, so the sign-in
+"succeeded" but sync never started.
 
-The same "iCloud Session Expired" prompt is reported for the native Enpass on Linux, Windows
-and macOS. Apple issues a short-lived token unless "Keep me signed in" is ticked on its sign-in
-page. To get a long-lived session:
+**Fix.** With `runtime.stable_path: true` (set for Enpass), AppRun copies the application once per
+build to `~/.cache/rpm2appimage/enpass/<build-hash>/` (about 140 MB) and runs it from there, so
+every launch of the same build has the same path and a second launch hands over to the running
+Enpass. The copy is made on the first start of a new build, copies of older builds are removed
+when no process uses them, and if the copy cannot be made AppRun warns and runs from the mount as
+before. Set `RPM2APPIMAGE_STABLE_PATH=0` to turn it off, or `RPM2APPIMAGE_CACHE_DIR` to put the
+copies elsewhere. An AppImage extracted with `--appimage-extract` already runs from a fixed path
+and is not copied. The tests check that two launches from different mount paths run the same
+executable, and that a second launch of the real Enpass exits without starting a second instance.
 
-1. Install the desktop entry (section 20). Apple sends the sign-in back to Enpass through the
-   `cloudkit-7adb8cc6tf.in.sinew.walletx://` URL scheme, which only works when that entry is
-   registered. Check it with
-   `xdg-mime query default x-scheme-handler/cloudkit-7adb8cc6tf.in.sinew.walletx`; it should
-   print `enpass.desktop`.
-2. In Enpass, open Settings, Vault, Sync, turn iCloud sync off, then on again.
-3. In the browser page that opens, sign in and tick **"Keep me signed in"**. If the browser offers
-   a saved Apple session, cancel it and sign in manually so that the checkbox is shown.
+Enpass keeps the iCloud token in the vault database, not in the keyring, and AppRun passes
+`HOME`, `XDG_*` and `DBUS_SESSION_BUS_ADDRESS` through unchanged.
 
-If it still expires, collect this and open an issue:
-
-```sh
-xdg-mime query default x-scheme-handler/cloudkit-7adb8cc6tf.in.sinew.walletx
-grep -n '^Exec=' ~/.local/share/applications/enpass.desktop
-ls -la ~/.local/share/Enpass ~/.config/sinew.in
-ls -la ~/Documents/Enpass/Vaults 2>/dev/null   # default vault location
-rpm -q enpass 2>/dev/null                      # an RPM install alongside the AppImage
-pgrep -a -f -i enpass                          # more than one Enpass running?
-```
-
-Also note how long the session lasts (until the next restart, or a day, or a week), because an
-expiry at every restart points to a different cause than an expiry after a day.
+**After updating:** quit every running copy (`pkill -f opt/enpass/Enpass`), make sure the desktop
+entry from section 20 is installed (`xdg-mime query default
+x-scheme-handler/cloudkit-7adb8cc6tf.in.sinew.walletx` should print `enpass.desktop`), start
+Enpass, and set up iCloud sync again. Tick "Keep me signed in" on Apple's page; without it Apple
+issues a short-lived session, which also happens with the native Enpass.
 
 ## 24. Future development roadmap
 

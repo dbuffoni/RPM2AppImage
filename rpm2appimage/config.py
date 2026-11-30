@@ -110,6 +110,10 @@ class RuntimeConfig:
     qt_platform: str | None     # forced QT_QPA_PLATFORM value (no fallback list allowed)
     env: dict[str, str]
     unset_env: tuple[str, ...]
+    # Run the payload from a per-version copy under ~/.cache instead of the AppImage's random
+    # /tmp/.mount_* path. Needed by applications that derive identity from their own path
+    # (single-instance locks, URL-scheme callbacks, native-messaging manifests).
+    stable_path: bool = False
 
 
 @dataclass(frozen=True)
@@ -223,7 +227,7 @@ def parse_app_config(raw: dict[str, Any], path: Path) -> AppConfig:
     )
 
     r = _take(raw, "runtime", dict, "app", {})
-    _no_extra(r, {"qt_platform", "env", "unset_env"}, "runtime")
+    _no_extra(r, {"qt_platform", "env", "unset_env", "stable_path"}, "runtime")
     qt_platform = r.get("qt_platform")
     if qt_platform is not None and qt_platform != "wayland":
         raise ConfigError("runtime.qt_platform must be exactly 'wayland' (no fallback list such as 'wayland;xcb')")
@@ -234,7 +238,8 @@ def parse_app_config(raw: dict[str, Any], path: Path) -> AppConfig:
         if "xcb" in v.lower() or k in {"DISPLAY", "QT_QPA_PLATFORM", "GDK_BACKEND"}:
             raise ConfigError(f"runtime.env.{k}: X11-related or reserved variable not allowed")
     runtime = RuntimeConfig(qt_platform=qt_platform, env=dict(env),
-                            unset_env=tuple(_take(r, "unset_env", list, "runtime", [])))
+                            unset_env=tuple(_take(r, "unset_env", list, "runtime", [])),
+                            stable_path=_take(r, "stable_path", bool, "runtime", False))
 
     dep = _take(raw, "dependencies", dict, "app", {})
     _no_extra(dep, {"policy", "bundle_extra", "host_packages"}, "dependencies")
