@@ -544,9 +544,8 @@ this needs the AppIndicator extension).
 - **Tray and closing.** Closing the window keeps Enpass running in the background. The tray
   icon needs a StatusNotifier host: KDE Plasma has one, GNOME needs the AppIndicator extension.
 - **No GNOME Shell extension or autostart is installed.** Apart from the stable copy in
-  `~/.cache/rpm2appimage`, the AppImage never writes outside what Enpass itself writes at runtime. Enable autostart
-  from Enpass settings or add a
-  `.desktop` file yourself.
+  `~/.cache/rpm2appimage`, the AppImage never writes outside what Enpass itself writes at
+  runtime. Enable autostart from Enpass settings or add a `.desktop` file yourself.
 - **Keyring and Secret Service** behavior is not covered by CI.
 - **Stable copy in `~/.cache`.** To keep Enpass single-instance, each build runs from a copy in
   `~/.cache/rpm2appimage/enpass/` (about 140 MB). See
