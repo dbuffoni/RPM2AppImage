@@ -11,6 +11,8 @@ R2A_EXEC="$HERE/@@EXEC_RELPATH@@"
 R2A_HOST_SONAMES="@@HOST_SONAMES@@"
 R2A_HOST_PACKAGES="@@HOST_PACKAGES@@"
 R2A_HOST_LIBDIRS="@@HOST_LIBDIRS@@"
+R2A_APP_ID="@@APP_ID@@"
+R2A_STABLE_PATH="@@STABLE_PATH@@"
 
 r2a_die() {
     printf 'rpm2appimage: %s\n' "$*" >&2
@@ -46,6 +48,57 @@ r2a_check_host() {
     fi
 }
 
+r2a_in_use() {
+    # true if any process of this user runs an executable below directory $1
+    for r2a_exe in /proc/[0-9]*/exe; do
+        r2a_t="$(readlink "$r2a_exe" 2>/dev/null)" || continue
+        case "$r2a_t" in "$1"/*) return 0 ;; esac
+    done
+    return 1
+}
+
+# The AppImage runtime mounts the image at a new random path (/tmp/.mount_XXXXXX) on every
+# launch. Applications that identify themselves by their own executable path (Qt single-instance
+# locks, URL-scheme callbacks such as the iCloud sign-in, native-messaging manifests) then see each
+# launch as a different program: a second launch starts a second instance instead of handing its
+# arguments to the running one. With runtime.stable_path the payload runs from a per-version copy
+# under ~/.cache, whose path is the same for every launch of the same build.
+r2a_stabilize() {
+    [ -n "$R2A_STABLE_PATH" ] || return 0
+    [ -n "${APPIMAGE:-}" ] || return 0                       # already extracted: path is stable
+    [ "${RPM2APPIMAGE_STABLE_PATH:-1}" != 0 ] || return 0    # opt-out
+    r2a_key="$(cat "$HERE/AppRun" "$HERE/usr/share/rpm2appimage/build-info.json" 2>/dev/null | sha256sum | cut -c1-16)" || return 0
+    [ -n "$r2a_key" ] || return 0
+    r2a_cache="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+    [ -n "${RPM2APPIMAGE_CACHE_DIR:-}$r2a_cache" ] || return 0
+    r2a_root="${RPM2APPIMAGE_CACHE_DIR:-$r2a_cache/rpm2appimage}/$R2A_APP_ID"
+    r2a_dir="$r2a_root/$r2a_key"
+    case "$HERE" in "$r2a_dir") return 0 ;; esac
+    if [ ! -e "$r2a_dir/.rpm2appimage-complete" ]; then
+        printf 'rpm2appimage: first start of this version, copying the application to %s\n' "$r2a_dir" >&2
+        r2a_tmp="$r2a_dir.tmp.$$"
+        if mkdir -p "$r2a_root" 2>/dev/null && rm -rf "$r2a_tmp" && cp -a "$HERE/." "$r2a_tmp/" 2>/dev/null && : > "$r2a_tmp/.rpm2appimage-complete" \
+            && mv -T "$r2a_tmp" "$r2a_dir" 2>/dev/null; then
+            :
+        else
+            rm -rf "$r2a_tmp"    # failed, or another launch finished the copy first
+        fi
+        if [ ! -e "$r2a_dir/.rpm2appimage-complete" ]; then
+            printf 'rpm2appimage: warning: could not create %s; running from the AppImage mount (a second launch may start a second instance)\n' "$r2a_dir" >&2
+            return 0
+        fi
+        # remove copies of other versions that are no longer running
+        for r2a_old in "$r2a_root"/*; do
+            [ -d "$r2a_old" ] && [ "$r2a_old" != "$r2a_dir" ] || continue
+            case "$r2a_old" in *.tmp.*) [ -n "$(find "$r2a_old" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue ;; esac
+            r2a_in_use "$r2a_old" || rm -rf "$r2a_old"
+        done
+    fi
+    HERE="$r2a_dir"
+    R2A_EXEC="$HERE/@@EXEC_RELPATH@@"
+    export APPDIR="$HERE"
+}
+
 case "${1:-}" in
     --rpm2appimage-info)
         cat "$HERE/usr/share/rpm2appimage/build-info.json"
@@ -59,6 +112,7 @@ esac
 
 r2a_check_host
 r2a_check_wayland
+r2a_stabilize
 
 # Force the Wayland platform. A single value (no "wayland;xcb" list) means Qt cannot fall back.
 export QT_QPA_PLATFORM=wayland

@@ -224,6 +224,9 @@ def test_apprun_reports_build_info(enpass_build, m):
 def test_desktop_entry(squashfs):
     d = (squashfs / "enpass.desktop").read_text()
     assert "Exec=enpass %U" in d and "Icon=enpass" in d and "x-scheme-handler/enpass;" in d
+    # Apple redirects the iCloud (CloudKit) sign-in back to Enpass through this URL scheme. Without
+    # it in the installed desktop entry, iCloud sign-in cannot complete from the AppImage.
+    assert "x-scheme-handler/cloudkit-7adb8cc6tf.in.sinew.walletx;" in d
     assert os.readlink(squashfs / "usr/bin/enpass") == "../../AppRun"
     if shutil.which("desktop-file-validate"):
         cp = subprocess.run(["desktop-file-validate", str(squashfs / "enpass.desktop")], capture_output=True, text=True)

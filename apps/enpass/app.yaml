@@ -43,6 +43,11 @@ desktop:
 runtime:
   # Enpass statically links Qt 6 including the Wayland platform plugin. Force it, no fallback.
   qt_platform: wayland
+  # Enpass is a Qt single-instance application keyed on its own executable path, and the iCloud
+  # sign-in returns through a URL scheme that starts a second process. From the random AppImage
+  # mount path every launch looked like a new program: the callback started a second Enpass
+  # (one more tray icon each time) and the first one never received the iCloud token.
+  stable_path: true
   env: {}
   unset_env: []
 

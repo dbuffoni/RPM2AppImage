@@ -207,6 +207,49 @@ def test_secret_service_evaluation(running):
                                 "note": "no keyring daemon is started in CI; Enpass vaults are protected by the master password"}
 
 
+def _enpass_exes() -> dict[int, str]:
+    out = {}
+    for p in Path("/proc").iterdir():
+        if p.name.isdigit():
+            try:
+                exe = os.readlink(p / "exe")
+            except OSError:
+                continue
+            if exe.endswith("/" + CFG.desktop.exec_relpath):
+                out[int(p.name)] = exe
+    return out
+
+
+def test_runs_from_stable_path(running):
+    """Enpass must not run from the random AppImage mount path (see runtime.stable_path)."""
+    exes = _enpass_exes()
+    REPORT["enpass_executables"] = exes
+    assert exes, "no Enpass process found"
+    cache = Path(running["env"]["XDG_CACHE_HOME"]) / "rpm2appimage" / CFG.id
+    assert all(Path(e).is_relative_to(cache) for e in exes.values()), exes
+
+
+def test_second_launch_reuses_running_instance(running, appimage, tmp_path):
+    """Regression for duplicate tray icons and the lost iCloud sign-in: a second launch (as done by
+    the desktop entry for a URL-scheme callback) must hand over to the running Enpass and exit,
+    not start a second instance. The second launch uses a copy of the AppImage at another path,
+    so the image is mounted or extracted somewhere else, as on a real second start."""
+    before = _enpass_exes()
+    second = tmp_path / "Enpass-copy.AppImage"
+    shutil.copy2(appimage, second)
+    log = REPORT_DIR / "enpass-second-launch.log"
+    proc = _launch(second, running["env"], log, "enpass://rpm2appimage-test")
+    exited = wait_for(lambda: proc.poll() is not None, 60, 1)
+    after = _enpass_exes()
+    REPORT["second_launch"] = {"exited": bool(exited), "returncode": proc.returncode, "before": before,
+                               "after": after, "log_tail": log.read_text()[-2000:]}
+    if not exited:
+        os.killpg(proc.pid, signal.SIGKILL)
+    assert exited, "second launch kept running: Enpass started a second instance"
+    assert set(after) == set(before), f"Enpass processes changed: {before} -> {after}"
+    assert running["proc"].poll() is None, "the first Enpass instance exited"
+
+
 def test_window_closes_and_process_exits_cleanly(running):
     sway, proc = running["sway"], running["proc"]
     assert running["views"]

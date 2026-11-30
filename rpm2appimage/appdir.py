@@ -114,6 +114,7 @@ def render_apprun(cfg: AppConfig, report: DependencyReport, rpm_nevra: str, rpm_
         "@@R2A_VERSION@@": __version__, "@@APP_NAME@@": cfg.name, "@@APP_VERSION@@": version,
         "@@RPM_NEVRA@@": rpm_nevra, "@@RPM_SHA256@@": rpm_sha256, "@@EXEC_RELPATH@@": cfg.desktop.exec_relpath,
         "@@HOST_SONAMES@@": " ".join(host_sonames), "@@HOST_LIBDIRS@@": " ".join(host_libdirs), "@@HOST_PACKAGES@@": " ".join(report.host_packages),
+        "@@APP_ID@@": cfg.id, "@@STABLE_PATH@@": "1" if cfg.runtime.stable_path else "",
         "@@ENV_EXPORTS@@": "\n".join(x for x in (exports, unsets) if x),
     }
     for k, v in repl.items():
