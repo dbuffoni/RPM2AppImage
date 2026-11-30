@@ -40,6 +40,8 @@ implementation.
 23. [Troubleshooting](#23-troubleshooting)
 24. [Future development roadmap](#24-future-development-roadmap)
 
+Design decisions are recorded as [Architecture Decision Records](docs/adr/README.md).
+
 ---
 
 ## 1. Project overview
@@ -137,6 +139,7 @@ work but is out of scope (the host must provide the packages listed in the manif
 
 ```
 apps/enpass/app.yaml            Enpass adapter (the only application-specific file)
+docs/adr/                       Architecture Decision Records (design decisions and why)
 policies/fedora-native.yaml     Fedora-native dependency policy
 rpm2appimage/                   Generic engine (Python package, python3 -m rpm2appimage)
   templates/AppRun.sh           Wayland-only launcher template
@@ -216,6 +219,7 @@ tests:
 | `trust.fingerprint` / `fingerprint_env` | Full 40- or 64-hex fingerprint, in YAML or via the named environment variable (the variable wins). Short key IDs are rejected. |
 | `target.*` | `display` must be `wayland`; `release` is checked against the build container. |
 | `desktop.exec` | Payload path of the real entry point. It was verified against the RPM file list, not guessed. |
+| `runtime.stable_path` | Run the app from a per-build copy under `~/.cache/rpm2appimage` instead of the random mount path. Required for apps whose single-instance lock, URL-scheme callbacks or integrations depend on their own path. Every adapter must set it explicitly (`true` or `false`) after the [adapter checklist](docs/adr/0001-stable-launch-path.md#checklist-for-new-application-adapters); a test enforces this. |
 | `runtime.env` / `unset_env` | Extra environment set or unset by AppRun (X11-related values are rejected). |
 | `dependencies.bundle_extra` | Sonames to copy from the build container even though the host could provide them. |
 | `payload.include` / `exclude` | Globs over payload paths copied into the AppDir. |
@@ -617,6 +621,9 @@ before. Set `RPM2APPIMAGE_STABLE_PATH=0` to turn it off, or `RPM2APPIMAGE_CACHE_
 copies elsewhere. An AppImage extracted with `--appimage-extract` already runs from a fixed path
 and is not copied. The tests check that two launches from different mount paths run the same
 executable, and that a second launch of the real Enpass exits without starting a second instance.
+
+Why this is a launcher option and how to spot the same problem in other applications:
+[ADR 0001](docs/adr/0001-stable-launch-path.md).
 
 Enpass keeps the iCloud token in the vault database, not in the keyring, and AppRun passes
 `HOME`, `XDG_*` and `DBUS_SESSION_BUS_ADDRESS` through unchanged.
