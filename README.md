@@ -534,6 +534,24 @@ Then, in Enpass: open or create a test vault, install the Enpass browser extensi
 it connects, restart Enpass and confirm it connects again, and check the tray icon (on GNOME
 this needs the AppIndicator extension).
 
+**Moving the vault out of `~/Documents/Enpass`.** Enpass picks `~/Documents/Enpass` as its data
+location on Linux. To move it, use Enpass itself: **Settings > Advanced > Data Location > Change
+Location** (the strings `Data Location`, `Change Location` and `ChangedLocationPath` are present
+in the 6.12.6.2258 binary in this AppImage). The choice is stored in
+`~/.config/sinew.in/Enpass.conf`, which lives in your real home, so it survives AppImage updates
+and the `~/.cache/rpm2appimage` copy. The launcher does not set or override the data location.
+
+- Make a backup first: Settings > Backup > Backup Now, and with Enpass quit from the tray,
+  `cp -a ~/Documents/Enpass ~/.config/sinew.in` to a safe place. A backup restore needs the
+  master password **and** the keyfile, so make sure the keyfile is not stored only inside the
+  folder you are moving.
+- Pick a new, empty, local folder outside the current one, for example
+  `~/.local/share/enpass-vault`. Do not pick `~/.local/share/Enpass`: Enpass keeps its own
+  configuration database there. Network or removable locations are refused.
+- After the move, check the item count, unlock with the keyfile, and run Sync Now for cloud
+  sync (iCloud, etc.). Keep the old folder (renamed, not deleted) until you have restarted Enpass
+  at least once from the new location.
+
 ## 21. Known limitations
 
 - **Fedora 44, x86_64, Wayland only.** There is no X11 mode and no fallback, by design. Enpass
